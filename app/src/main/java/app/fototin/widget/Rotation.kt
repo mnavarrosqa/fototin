@@ -23,6 +23,9 @@ import app.fototin.data.pickNext
 import app.fototin.data.isDue
 import app.fototin.data.rotateOne
 import java.util.Calendar
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /** Pasa el widget de una foto a la siguiente. */
@@ -93,8 +96,11 @@ class RotateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             manager.getGlanceIds(type).forEach { id ->
                 val prefs = getAppWidgetState(context, PreferencesGlanceStateDefinition, id)
                 val minutes = prefs[WidgetKeys.INTERVAL] ?: global
-                val last = prefs[WidgetKeys.LAST_CHANGE] ?: 0L
-                if (isDue(minutes, last, now)) {
+                val last = prefs[WidgetKeys.LAST_CHANGE]
+                if (last == null) {
+                    // Recién puesto: el intervalo se cuenta desde ahora, no cambia enseguida.
+                    if (minutes > 0) updateAppWidgetState(context, id) { it[WidgetKeys.LAST_CHANGE] = now }
+                } else if (isDue(minutes, last, now)) {
                     if (collage) advanceCollage(context, id) else advancePhoto(context, id)
                 }
             }
@@ -147,6 +153,12 @@ object RotationScheduler {
         }
         Settings(context).shortestWidgetInterval = intervals.filter { it > 0 }.minOrNull() ?: 0
         schedule(context)
+    }
+
+    /** Como [refresh], desde un receiver: al borrar un widget, el ritmo se ajusta a los que quedan. */
+    fun refreshAsync(context: Context) {
+        val app = context.applicationContext
+        CoroutineScope(Dispatchers.Default).launch { runCatching { refresh(app) } }
     }
 
     private fun scheduleDaily(context: Context) {

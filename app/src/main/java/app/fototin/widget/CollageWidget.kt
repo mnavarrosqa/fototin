@@ -80,32 +80,41 @@ class CollageWidget : GlanceAppWidget() {
         val size = LocalSize.current
         val density = context.resources.displayMetrics.density
         // La clave incluye la foto entera: si cambia su encuadre, hay que redibujar.
-        val bitmap = remember(photos, style, captions, size) {
+        // Junto con el dibujo quedan las posiciones de las fotos que se pudieron abrir: si alguna
+        // falla, las leyendas y los toques siguen correspondiendo a la foto correcta.
+        val (bitmap, shown) = remember(photos, style, captions, size) {
             val w = (size.width.value * density).toInt()
             val h = (size.height.value * density).toInt()
-            val sources = photos.mapNotNull { WidgetSupport.load(it, maxOf(w, h) / 2 + 1) }
-            val corner = WidgetSupport.launcherCornerDp(context, fallback = 20f)
-            CollageStyler.render(sources, style, w, h, density, corner, captions, seedOf(photos)).also {
-                sources.forEach { s -> s.bitmap.recycle() }
+            val loaded = photos.indices.mapNotNull { i ->
+                WidgetSupport.load(photos[i], maxOf(w, h) / 2 + 1)?.let { i to it }
             }
+            val sources = loaded.map { it.second }
+            val corner = WidgetSupport.launcherCornerDp(context, fallback = 20f)
+            val drawn = runCatching {
+                CollageStyler.render(sources, style, w, h, density, corner, loaded.map { captions.getOrNull(it.first) }, seedOf(photos))
+            }.getOrNull()
+            sources.forEach { s -> s.bitmap.recycle() }
+            drawn to loaded.map { it.first }
+        }
+        if (bitmap == null || shown.isEmpty()) {
+            EmptyWidget("No se pudieron mostrar las fotos")
+            return
         }
         Box(modifier = GlanceModifier.fillMaxSize()) {
             Image(
                 provider = ImageProvider(bitmap),
-                contentDescription = "Collage de ${photos.size} fotos",
+                contentDescription = "Collage de ${shown.size} fotos",
                 contentScale = ContentScale.Fit,
                 modifier = GlanceModifier.fillMaxSize().clickable(tap),
             )
             if (perPhoto.isNotEmpty()) {
-                val regions = remember(style, photos.size, size) {
-                    CollageStyler.tapRegions(
-                        style, photos.size,
-                        (size.width.value * density).toInt(), (size.height.value * density).toInt(), density,
-                    )
-                }
+                val regions = CollageStyler.tapRegions(
+                    style, shown.size,
+                    (size.width.value * density).toInt(), (size.height.value * density).toInt(), density,
+                )
                 val w = size.width.value
                 val h = size.height.value
-                regions.zip(perPhoto).forEach { (r, action) ->
+                regions.zip(shown.mapNotNull { perPhoto.getOrNull(it) }).forEach { (r, action) ->
                     // La caja de afuera ubica la zona con márgenes; la de adentro es la que se toca.
                     Box(
                         modifier = GlanceModifier.fillMaxSize().padding(
@@ -135,6 +144,11 @@ class CollageWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         RotationScheduler.schedule(context)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        RotationScheduler.refreshAsync(context)
     }
 
     override fun onDisabled(context: Context) {

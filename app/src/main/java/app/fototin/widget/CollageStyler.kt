@@ -144,6 +144,7 @@ object CollageStyler {
 
     /** Una foto protagonista grande y las demás de tamaños distintos, como una página de revista. */
     private fun magazineCells(bounds: RectF, count: Int, gap: Float): List<RectF> {
+        if (count <= 1) return listOf(bounds)
         val wide = bounds.width() >= bounds.height()
         val (main, rest) = splitAt(bounds, if (wide) 0.6f else 0.58f, gap, horizontal = wide)
         val others = when (count - 1) {

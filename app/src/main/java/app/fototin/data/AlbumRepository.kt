@@ -75,24 +75,26 @@ class AlbumRepository(context: Context) {
     // Se sirve desde memoria: el archivo se lee una sola vez por proceso.
     private fun read(): List<Album> {
         cached?.let { return it }
-        if (!file.exists()) return emptyList()
-        return parse(runCatching { file.readText() }.getOrDefault("[]")).also { cached = it }
+        val array = JsonStore.readArray(file) ?: return emptyList()
+        return parse(array).also { cached = it }
     }
 
-    private fun parse(json: String): List<Album> =
-        runCatching {
-            val array = JSONArray(json)
-            (0 until array.length()).map { i ->
+    private fun parse(json: String): List<Album> = parse(runCatching { JSONArray(json) }.getOrNull())
+
+    /** Un álbum mal guardado no arrastra a los demás. */
+    private fun parse(array: JSONArray?): List<Album> {
+        array ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            runCatching {
                 val o = array.getJSONObject(i)
                 val ids = o.getJSONArray("photos")
                 Album(o.getString("id"), o.getString("name"), (0 until ids.length()).map { ids.getString(it) })
-            }
-        }.getOrDefault(emptyList())
+            }.getOrNull()
+        }
+    }
 
     private fun write(albums: List<Album>) {
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(toJson(albums))
-        tmp.renameTo(file)
+        JsonStore.write(file, toJson(albums))
         cached = albums
     }
 

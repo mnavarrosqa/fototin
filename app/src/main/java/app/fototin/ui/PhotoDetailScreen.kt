@@ -96,11 +96,19 @@ fun PhotoDetailScreen(
     var note by remember(photo.id) { mutableStateOf(photo.note) }
 
     // Deslizar pasa a la foto anterior o siguiente de la grilla.
-    val pages = photos.ifEmpty { listOf(photo) }
+    // Si la foto abierta dejó de estar en la lista (se le quitó el corazón estando en Favoritas, por
+    // ejemplo), se queda sola en vez de saltar a la de al lado.
+    val pages = if (photos.any { it.id == photo.id }) photos else listOf(photo)
     val pager = rememberPagerState(initialPage = pages.indexOfFirst { it.id == photo.id }.coerceAtLeast(0)) { pages.size }
+    // Siempre la foto abierta ahora: el efecto de abajo vive más que una sola foto.
+    val currentPhoto by rememberUpdatedState(photo)
+    val currentOnPageChange by rememberUpdatedState(onPageChange)
     LaunchedEffect(pager, pages) {
+        // Si la lista cambió, la foto abierta puede haber quedado en otra página.
+        val index = pages.indexOfFirst { it.id == currentPhoto.id }
+        if (index >= 0 && index != pager.currentPage) pager.scrollToPage(index)
         snapshotFlow { pager.settledPage }.collect { page ->
-            pages.getOrNull(page)?.let { if (it.id != photo.id) onPageChange(it.id) }
+            pages.getOrNull(page)?.let { if (it.id != currentPhoto.id) currentOnPageChange(it.id) }
         }
     }
 
@@ -255,17 +263,22 @@ private fun FocusPicker(photo: Photo, focus: Pair<Float, Float>, onFocus: (Float
     // pointerInput se arma una sola vez por foto: así siempre llama a la versión más nueva.
     val currentOnFocus by rememberUpdatedState(onFocus)
     // Sin fillMaxWidth: aspectRatio elige el tamaño más grande que entra en la página.
+    // La caja no siempre tiene la proporción de la foto (panorámicas, fotos muy altas): la foto se
+    // recorta centrada, y el toque se pasa de "parte de la caja" a "parte de la foto".
+    val boxAspect = photo.aspectRatio.coerceIn(0.6f, 1.8f)
+    val seenX = (boxAspect / photo.aspectRatio).coerceAtMost(1f)
+    val seenY = (photo.aspectRatio / boxAspect).coerceAtMost(1f)
     BoxWithConstraints(
         Modifier
-            .aspectRatio(photo.aspectRatio.coerceIn(0.6f, 1.8f))
+            .aspectRatio(boxAspect)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .pointerInput(photo.id) {
                 detectTapGestures { offset ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentOnFocus(
-                        (offset.x / size.width).coerceIn(0f, 1f),
-                        (offset.y / size.height).coerceIn(0f, 1f),
+                        (0.5f + (offset.x / size.width - 0.5f) * seenX).coerceIn(0f, 1f),
+                        (0.5f + (offset.y / size.height - 0.5f) * seenY).coerceIn(0f, 1f),
                     )
                 }
             },
@@ -280,7 +293,10 @@ private fun FocusPicker(photo: Photo, focus: Pair<Float, Float>, onFocus: (Float
         val marker = 36.dp
         Box(
             Modifier
-                .offset(x = maxWidth * focus.first - marker / 2, y = maxHeight * focus.second - marker / 2)
+                .offset(
+                    x = maxWidth * (0.5f + (focus.first - 0.5f) / seenX).coerceIn(0f, 1f) - marker / 2,
+                    y = maxHeight * (0.5f + (focus.second - 0.5f) / seenY).coerceIn(0f, 1f) - marker / 2,
+                )
                 .size(marker)
                 .border(3.dp, Color.White, CircleShape)
                 .background(Color(0x33000000), CircleShape),

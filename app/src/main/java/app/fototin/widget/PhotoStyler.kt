@@ -204,7 +204,7 @@ object PhotoStyler {
                 textSize = min(margin * 1.5f, 20 * dp)
             }
             val baseline = (photo.bottom + card.bottom) / 2f - (paint.ascent() + paint.descent()) / 2f
-            canvas.drawText(caption, card.centerX(), baseline, paint)
+            canvas.drawText(ellipsize(caption, paint, card.width() - margin * 2), card.centerX(), baseline, paint)
         }
         if (tape) drawTape(canvas, card, dp)
         canvas.restore()
@@ -285,7 +285,7 @@ object PhotoStyler {
                 textSize = min(matWidth * 0.55f, 13 * dp)
             }
             val baseline = (photo.bottom + mat.bottom) / 2f - (paint.ascent() + paint.descent()) / 2f
-            canvas.drawText(caption, mat.centerX(), baseline, paint)
+            canvas.drawText(ellipsize(caption, paint, photo.width()), mat.centerX(), baseline, paint)
         }
     }
 
@@ -413,6 +413,8 @@ object PhotoStyler {
             while (words.isNotEmpty() && hand.measureText(if (text.isEmpty()) words[0] else "$text ${words[0]}") <= side.width()) {
                 text = if (text.isEmpty()) words.removeAt(0) else "$text ${words.removeAt(0)}"
             }
+            // Una palabra más ancha que el renglón se acorta, para que no trabe a las que siguen.
+            if (text.isEmpty() && words.isNotEmpty()) text = ellipsize(words.removeAt(0), hand, side.width())
             if (text.isNotEmpty()) canvas.drawText(text, side.left + 2 * dp, y - lineGap * 0.18f, hand)
             y += lineGap
         }
@@ -657,11 +659,13 @@ object PhotoStyler {
     }
 
     /** Etiqueta translúcida sobre la foto. */
-    internal fun drawPill(canvas: Canvas, text: String, area: RectF, dp: Float, centered: Boolean) {
+    internal fun drawPill(canvas: Canvas, label: String, area: RectF, dp: Float, centered: Boolean) {
         val paint = textPaint(Color.WHITE, Typeface.create("sans-serif-medium", Typeface.NORMAL)).apply {
             textSize = 11.5f * dp
         }
         val padH = 9 * dp
+        val text = ellipsize(label, paint, (area.width() - 24 * dp - padH * 2).coerceAtLeast(0f))
+        if (text.isEmpty()) return
         val height = 22 * dp
         val width = paint.measureText(text) + padH * 2
         val bottom = area.bottom - 12 * dp

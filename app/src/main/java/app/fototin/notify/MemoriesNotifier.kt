@@ -30,12 +30,15 @@ import java.util.concurrent.TimeUnit
  */
 object MemoriesNotifier {
 
-    private const val WORK_NAME = "memories_notification"
+    private const val WORK_NAME = "memories_notification_v2"
+    private const val OLD_WORK_NAME = "memories_notification"
     private const val CHANNEL_ID = "memories"
     private const val NOTIFICATION_ID = 1
     private const val HOUR = 9
 
     fun schedule(context: Context) {
+        // El trabajo de versiones anteriores se reprogramaba en cada apertura y se corría de hora.
+        WorkManager.getInstance(context).cancelUniqueWork(OLD_WORK_NAME)
         if (!Settings(context).memoriesNotification) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
             return
@@ -51,7 +54,8 @@ object MemoriesNotifier {
             .setInitialDelay(next.timeInMillis - now.timeInMillis, TimeUnit.MILLISECONDS)
             .build()
         WorkManager.getInstance(context)
-            .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+            // KEEP: si ya está programado para las 9, abrir la app no lo mueve.
+            .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
     /** Desde Android 13 hay que pedir permiso para mostrar notificaciones. */
@@ -78,9 +82,8 @@ object MemoriesNotifier {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val photo = memories.first()
-        val years = Calendar.getInstance().get(Calendar.YEAR) -
-            Calendar.getInstance().apply { timeInMillis = photo.takenAt }.get(Calendar.YEAR)
-        val picture = PhotoRepository.decodeForSize(photo.file, 1024)
+        val years = PhotoPool.yearsAgo(photo.takenAt).coerceAtLeast(1)
+        val picture = PhotoRepository.decodeForSize(photo.file, 800)
         val title = if (memories.size == 1) "Un recuerdo de hoy" else "${memories.size} recuerdos de hoy"
         val text = if (years == 1) "Hace 1 año" else "Hace $years años"
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)

@@ -86,9 +86,11 @@ class FotoWidget : GlanceAppWidget() {
         val bitmap = remember(photo, style, caption, size, day) {
             val w = (size.width.value * density).toInt()
             val h = (size.height.value * density).toInt()
-            WidgetSupport.load(photo, maxOf(w, h))?.let { source ->
+            // No hace falta abrir la foto más grande de lo que se va a dibujar.
+            WidgetSupport.load(photo, maxOf(w, h).coerceIn(1, PhotoStyler.MAX_OUTPUT_PX))?.let { source ->
                 val corner = WidgetSupport.launcherCornerDp(context, fallback = 28f)
-                PhotoStyler.render(source, style, w, h, density, caption, corner).also { source.bitmap.recycle() }
+                runCatching { PhotoStyler.render(source, style, w, h, density, caption, corner) }.getOrNull()
+                    .also { source.bitmap.recycle() }
             }
         }
         Box(

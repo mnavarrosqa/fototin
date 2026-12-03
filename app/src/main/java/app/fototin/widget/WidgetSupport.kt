@@ -133,8 +133,9 @@ object WidgetSupport {
         return if (collage) {
             val style = CollageStyle.from(prefs[WidgetKeys.COLLAGE_STYLE])
             val photos = collageSelection(pool, prefs[WidgetKeys.PHOTO_IDS], style.clampCount(prefs[WidgetKeys.COUNT] ?: CollageWidget.DEFAULT_COUNT))
-            val sources = photos.mapNotNull { load(it, longestPx / 2) }
-            val captions = photos.map { PhotoPool.caption(it, source, showText) }
+            val loaded = photos.mapNotNull { photo -> load(photo, longestPx / 2)?.let { photo to it } }
+            val sources = loaded.map { it.second }
+            val captions = loaded.map { PhotoPool.caption(it.first, source, showText) }
             CollageStyler.render(sources, style, w, h, scale, launcherCornerDp(context, 20f), captions, CollageWidget.seedOf(photos), maxOutputPx)
                 .also { sources.forEach { s -> s.bitmap.recycle() } }
         } else {

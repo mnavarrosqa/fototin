@@ -60,15 +60,17 @@ class SlideshowActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        val ids = intent.getStringArrayListExtra(EXTRA_IDS).orEmpty()
+        val ids = intent.getStringArrayListExtra(EXTRA_IDS) ?: handoff
         val source = WidgetSource.from(intent.getStringExtra(EXTRA_SOURCE))
 
         setContent {
             FototinTheme {
                 val photos by produceState<List<Photo>?>(null) {
                     value = withContext(Dispatchers.IO) {
-                        val byId = PhotoRepository(this@SlideshowActivity).list().associateBy { it.id }
-                        ids.mapNotNull { byId[it] }
+                        val all = PhotoRepository(this@SlideshowActivity).list()
+                        val byId = all.associateBy { it.id }
+                        // Sin lista (Android cerró la app con una presentación enorme abierta): todas.
+                        ids?.mapNotNull { byId[it] } ?: all
                     }
                 }
                 photos?.let { list ->
@@ -121,9 +123,15 @@ class SlideshowActivity : ComponentActivity() {
         private const val EXTRA_IDS = "ids"
         private const val EXTRA_SOURCE = "source"
 
-        fun intent(context: Context, photos: List<Photo>, source: WidgetSource = WidgetSource.All): Intent =
-            Intent(context, SlideshowActivity::class.java)
-                .putStringArrayListExtra(EXTRA_IDS, ArrayList(photos.map { it.id }))
-                .putExtra(EXTRA_SOURCE, source.key)
+        /** Listas grandes no entran en un Intent: se pasan por acá, dentro del mismo proceso. */
+        @Volatile private var handoff: List<String>? = null
+        private const val MAX_IDS_IN_INTENT = 500
+
+        fun intent(context: Context, photos: List<Photo>, source: WidgetSource = WidgetSource.All): Intent {
+            val ids = photos.map { it.id }
+            val intent = Intent(context, SlideshowActivity::class.java).putExtra(EXTRA_SOURCE, source.key)
+            if (ids.size <= MAX_IDS_IN_INTENT) intent.putStringArrayListExtra(EXTRA_IDS, ArrayList(ids)) else handoff = ids
+            return intent
+        }
     }
 }
