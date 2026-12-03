@@ -3,6 +3,7 @@ package app.fototin.widget
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -21,8 +22,10 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.provideContent
 import androidx.glance.currentState
+import androidx.glance.layout.Box
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.padding
 import app.fototin.data.Photo
 import app.fototin.data.PhotoPool
 import app.fototin.data.WidgetSource
@@ -46,23 +49,33 @@ class CollageWidget : GlanceAppWidget() {
                 val style = CollageStyle.from(prefs[WidgetKeys.COLLAGE_STYLE])
                 val photos = collageSelection(pool, prefs[WidgetKeys.PHOTO_IDS], style.clampCount(prefs[WidgetKeys.COUNT] ?: DEFAULT_COUNT))
                 val captions = photos.map { PhotoPool.caption(it, source, prefs[WidgetKeys.SHOW_DATE] ?: false) }
-                val tap = when (TapAction.from(prefs[WidgetKeys.TAP])) {
+                fun view(photo: Photo) = actionStartActivity<PhotoViewerActivity>(
+                    actionParametersOf(
+                        ActionParameters.Key<String>(PhotoViewerActivity.EXTRA_PHOTO_ID) to photo.id,
+                        ActionParameters.Key<String>(PhotoViewerActivity.EXTRA_SOURCE) to source.key,
+                    ),
+                )
+                val tapAction = TapAction.from(prefs[WidgetKeys.TAP])
+                val tap = when (tapAction) {
                     TapAction.NEXT -> actionRunCallback<NextPhotoAction>()
-                    TapAction.VIEW -> actionStartActivity<PhotoViewerActivity>(
-                        actionParametersOf(
-                            ActionParameters.Key<String>(PhotoViewerActivity.EXTRA_PHOTO_ID) to photos.first().id,
-                            ActionParameters.Key<String>(PhotoViewerActivity.EXTRA_SOURCE) to source.key,
-                        ),
-                    )
+                    TapAction.VIEW -> view(photos.first())
                     TapAction.OPEN_APP -> actionStartActivity<MainActivity>()
                 }
-                Collage(photos, style, captions, tap)
+                // Para verla en grande, cada foto abre la suya.
+                val perPhoto = if (tapAction == TapAction.VIEW) photos.map { view(it) } else emptyList()
+                Collage(photos, style, captions, tap, perPhoto)
             }
         }
     }
 
     @Composable
-    private fun Collage(photos: List<Photo>, style: CollageStyle, captions: List<String?>, tap: Action) {
+    private fun Collage(
+        photos: List<Photo>,
+        style: CollageStyle,
+        captions: List<String?>,
+        tap: Action,
+        perPhoto: List<Action>,
+    ) {
         val context = LocalContext.current
         val size = LocalSize.current
         val density = context.resources.displayMetrics.density
@@ -76,12 +89,35 @@ class CollageWidget : GlanceAppWidget() {
                 sources.forEach { s -> s.bitmap.recycle() }
             }
         }
-        Image(
-            provider = ImageProvider(bitmap),
-            contentDescription = "Collage de ${photos.size} fotos",
-            contentScale = ContentScale.Fit,
-            modifier = GlanceModifier.fillMaxSize().clickable(tap),
-        )
+        Box(modifier = GlanceModifier.fillMaxSize()) {
+            Image(
+                provider = ImageProvider(bitmap),
+                contentDescription = "Collage de ${photos.size} fotos",
+                contentScale = ContentScale.Fit,
+                modifier = GlanceModifier.fillMaxSize().clickable(tap),
+            )
+            if (perPhoto.isNotEmpty()) {
+                val regions = remember(style, photos.size, size) {
+                    CollageStyler.tapRegions(
+                        style, photos.size,
+                        (size.width.value * density).toInt(), (size.height.value * density).toInt(), density,
+                    )
+                }
+                val w = size.width.value
+                val h = size.height.value
+                regions.zip(perPhoto).forEach { (r, action) ->
+                    // La caja de afuera ubica la zona con márgenes; la de adentro es la que se toca.
+                    Box(
+                        modifier = GlanceModifier.fillMaxSize().padding(
+                            start = (r.left * w).dp, top = (r.top * h).dp,
+                            end = ((1f - r.right) * w).dp, bottom = ((1f - r.bottom) * h).dp,
+                        ),
+                    ) {
+                        Box(modifier = GlanceModifier.fillMaxSize().clickable(action)) {}
+                    }
+                }
+            }
+        }
     }
 
     companion object {
