@@ -51,6 +51,43 @@ object CollageStyler {
         return out
     }
 
+    /**
+     * Zona que ocupa cada foto en el widget, en fracciones (0..1) del ancho y el alto, para que tocar
+     * una foto abra esa y no siempre la primera. Son aproximadas: en los diseños con fotos giradas o
+     * cortes inclinados, cada foto se queda con su franja; en la pila, toda la zona es de la de arriba.
+     */
+    fun tapRegions(style: CollageStyle, count: Int, widthPx: Int, heightPx: Int, density: Float): List<RectF> {
+        if (count <= 0 || widthPx <= 0 || heightPx <= 0) return emptyList()
+        val dp = density
+        val bounds = RectF(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
+        val horizontal = bounds.width() >= bounds.height()
+        val cells = when (style) {
+            CollageStyle.MOSAIC -> mosaicCells(bounds, count, 4 * dp)
+            CollageStyle.MAGAZINE -> magazineCells(bounds, count, 4 * dp)
+            CollageStyle.SCRAPBOOK -> mosaicCells(PhotoStyler.inset(bounds, 10 * dp), count, 14 * dp)
+            CollageStyle.ARCHES -> archCells(PhotoStyler.inset(bounds, 4 * dp), count, 8 * dp)
+            CollageStyle.PHOTOBOOTH -> strip(bounds, count, 0f, horizontal = bounds.width() > bounds.height())
+            CollageStyle.POLAROIDS, CollageStyle.FILM, CollageStyle.DIAGONAL -> strip(bounds, count, 0f, horizontal)
+            CollageStyle.STACK -> listOf(bounds)
+            CollageStyle.BUBBLES -> {
+                val area = PhotoStyler.inset(bounds, 4 * dp)
+                val unit = min(area.width(), area.height())
+                BUBBLES[count.coerceIn(2, 5)].orEmpty().take(count).map { (fx, fy, fr) ->
+                    val cx = area.left + area.width() * fx
+                    val cy = area.top + area.height() * fy
+                    val r = unit * fr
+                    RectF(cx - r, cy - r, cx + r, cy + r)
+                }
+            }
+        }
+        return cells.map { c ->
+            RectF(
+                (c.left / bounds.width()).coerceIn(0f, 1f), (c.top / bounds.height()).coerceIn(0f, 1f),
+                (c.right / bounds.width()).coerceIn(0f, 1f), (c.bottom / bounds.height()).coerceIn(0f, 1f),
+            )
+        }
+    }
+
     // ---- Mosaico y Revista: celdas que llenan el widget ----
 
     private fun drawCells(
@@ -346,19 +383,20 @@ object CollageStyler {
     // ---- Arcos: ventanas con la parte de arriba redonda ----
 
     private fun drawArches(canvas: Canvas, sources: List<StyledSource>, bounds: RectF, dp: Float) {
-        val n = sources.size
-        val area = PhotoStyler.inset(bounds, 4 * dp)
-        val gap = 8 * dp
-        // En widgets altos, dos columnas; si no, todos en fila.
-        val columns = if (area.width() >= area.height() * 0.8f) n else min(n, 2)
-        val rows = (n + columns - 1) / columns
-        val cells = strip(area, rows, gap, horizontal = false).flatMapIndexed { r, row ->
-            val inRow = if (r == rows - 1) n - columns * (rows - 1) else columns
-            strip(row, inRow, gap, horizontal = true)
-        }
+        val cells = archCells(PhotoStyler.inset(bounds, 4 * dp), sources.size, 8 * dp)
         cells.zip(sources).forEach { (cell, source) ->
             val top = min(cell.width(), cell.height()) / 2f
             PhotoStyler.drawPhoto(canvas, source, cell, PhotoStyler.roundRect(cell, top, top, 6 * dp, 6 * dp), shadow = dp)
+        }
+    }
+
+    private fun archCells(area: RectF, n: Int, gap: Float): List<RectF> {
+        // En widgets altos, dos columnas; si no, todos en fila.
+        val columns = if (area.width() >= area.height() * 0.8f) n else min(n, 2)
+        val rows = (n + columns - 1) / columns
+        return strip(area, rows, gap, horizontal = false).flatMapIndexed { r, row ->
+            val inRow = if (r == rows - 1) n - columns * (rows - 1) else columns
+            strip(row, inRow, gap, horizontal = true)
         }
     }
 
