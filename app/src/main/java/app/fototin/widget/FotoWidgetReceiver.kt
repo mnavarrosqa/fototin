@@ -13,6 +13,11 @@ class FotoWidgetReceiver : GlanceAppWidgetReceiver() {
         RotationScheduler.schedule(context)
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        RotationScheduler.refreshAsync(context)
+    }
+
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
         RotationScheduler.cancelIfUnused(context)

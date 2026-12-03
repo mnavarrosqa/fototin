@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -391,6 +392,7 @@ fun MainScreen(
                         onReopenGooglePhotos = viewModel::reopenGooglePhotos,
                         onCheckGooglePhotos = viewModel::checkGooglePhotosNow,
                         onCancelGooglePhotos = viewModel::cancelGooglePhotos,
+                        onCancelImport = viewModel::cancelImport,
                         onGooglePhotosInBrowser = viewModel::openGooglePhotosInBrowser,
                         selection = selection,
                         sortByTaken = sortByTaken,
@@ -691,6 +693,7 @@ private fun PhotosTab(
     onReopenGooglePhotos: () -> Unit,
     onCheckGooglePhotos: () -> Unit,
     onCancelGooglePhotos: () -> Unit,
+    onCancelImport: () -> Unit,
     onGooglePhotosInBrowser: () -> Unit,
     selection: Set<String>,
     sortByTaken: Boolean,
@@ -732,7 +735,9 @@ private fun PhotosTab(
 
     // Posición de cada foto en la lista y, para saltar por fecha, dónde empieza cada año.
     val positions = remember(visible) { visible.withIndex().associate { (i, photo) -> photo.id to i } }
-    val groups = if (sortByTaken) visible.groupBy { yearOf(it.takenAt) }.toList() else listOf(null to visible)
+    val groups = remember(visible, sortByTaken) {
+        if (sortByTaken) visible.groupBy { yearOf(it.takenAt) }.toList() else listOf(null to visible)
+    }
     val groupStarts = remember(visible, sortByTaken) {
         if (!sortByTaken) emptyList() else groups.runningFold(0) { start, (_, group) -> start + group.size }.dropLast(1)
     }
@@ -810,14 +815,21 @@ private fun PhotosTab(
             drag.position = down.position
             currentOnToggle(startId)
             val edge = 72.dp.toPx()
+            // Al entrar en modo selección la grilla se reacomoda bajo el dedo: hasta que el dedo no
+            // se mueve de verdad, no se extiende la selección.
+            var armed = false
             while (true) {
                 // Se toman los movimientos antes que la grilla, para que no se desplace mientras se elige.
                 val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
                 change.consume()
                 if (!change.pressed) break
                 drag.position = change.position
+                if (!armed && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) armed = true
+                if (!armed) continue
+                // El borde de arriba se cuenta desde donde termina la barra, no desde la pantalla.
+                val top = -gridState.layoutInfo.viewportStartOffset + edge
                 drag.speed = when {
-                    change.position.y < edge -> -((edge - change.position.y) / edge * 24f).coerceIn(4f, 24f).roundToInt().toFloat()
+                    change.position.y < top -> -((top - change.position.y) / edge * 24f).coerceIn(4f, 24f).roundToInt().toFloat()
                     change.position.y > size.height - edge ->
                         ((change.position.y - (size.height - edge)) / edge * 24f).coerceIn(4f, 24f).roundToInt().toFloat()
                     else -> 0f
@@ -902,7 +914,7 @@ private fun PhotosTab(
                 }
             }
             importing?.let { progress ->
-                item(span = FULL_LINE) { ImportingRow(progress, modifier = side) }
+                item(span = FULL_LINE) { ImportingRow(progress, onCancel = onCancelImport, modifier = side) }
             }
             if (visible.isEmpty() && importing == null) {
                 item(span = FULL_LINE) {
@@ -1058,8 +1070,10 @@ private fun DateScrubber(
     }
     val scrollFraction by remember {
         derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            if (total <= 1) 0f else gridState.firstVisibleItemIndex.toFloat() / (total - 1)
+            // Sobre lo que queda por desplazar, así el indicador llega hasta abajo de todo.
+            val info = gridState.layoutInfo
+            val span = info.totalItemsCount - info.visibleItemsInfo.size
+            if (span <= 0) 0f else (gridState.firstVisibleItemIndex.toFloat() / span).coerceIn(0f, 1f)
         }
     }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, label = "scrubber")
@@ -1481,7 +1495,8 @@ private fun AlbumPickerDialog(albums: List<Album>, onDismiss: () -> Unit, onPick
         onDismissRequest = onDismiss,
         title = { Text("Agregar a un álbum") },
         text = {
-            Column {
+            // Con muchos álbumes la lista se desplaza, así «Nuevo álbum» siempre se alcanza.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 albums.forEach { album ->
                     TextButton(onClick = { onPick(album) }, modifier = Modifier.fillMaxWidth()) {
                         Text(album.name, modifier = Modifier.fillMaxWidth())
@@ -1543,12 +1558,16 @@ private fun PolaroidStack(photos: List<Photo>) {
 }
 
 @Composable
-private fun ImportingRow(progress: ImportProgress, modifier: Modifier = Modifier) {
+private fun ImportingRow(progress: ImportProgress, onCancel: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.padding(vertical = 8.dp)) {
-        Text(
-            "Agregando ${progress.done} de ${progress.total}…",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Agregando ${progress.done} de ${progress.total}…",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onCancel) { Text("Cancelar") }
+        }
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
             progress = { if (progress.total == 0) 0f else progress.done.toFloat() / progress.total },

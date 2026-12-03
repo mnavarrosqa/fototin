@@ -61,7 +61,10 @@ object PhotoPool {
      */
     fun memories(photos: List<Photo>, now: Long = System.currentTimeMillis()): List<Photo> {
         val today = calendar(now)
-        val past = photos.filter { calendar(it.takenAt).get(Calendar.YEAR) < today.get(Calendar.YEAR) }
+        // De otro año y con tiempo de por medio: una foto del 30 de diciembre no es un recuerdo el 1 de enero.
+        val past = photos.filter {
+            calendar(it.takenAt).get(Calendar.YEAR) < today.get(Calendar.YEAR) && now - it.takenAt > MIN_MEMORY_AGE
+        }
         return sequenceOf(
             past.filter { sameDay(calendar(it.takenAt), today) },
             past.filter { daysApart(calendar(it.takenAt), today) <= 3 },
@@ -85,7 +88,7 @@ object PhotoPool {
      */
     fun caption(photo: Photo, source: WidgetSource, showText: Boolean, now: Long = System.currentTimeMillis()): String? {
         if (source == WidgetSource.Memories) {
-            val years = calendar(now).get(Calendar.YEAR) - calendar(photo.takenAt).get(Calendar.YEAR)
+            val years = yearsAgo(photo.takenAt, now)
             return when {
                 years == 1 -> "Hace 1 año"
                 years > 1 -> "Hace $years años"
@@ -95,6 +98,13 @@ object PhotoPool {
         if (!showText) return null
         return photo.note.ifBlank { formatDate(photo.takenAt) }
     }
+
+    /** Años (redondeados) que pasaron desde [takenAt]. */
+    fun yearsAgo(takenAt: Long, now: Long = System.currentTimeMillis()): Int =
+        Math.round((now - takenAt) / YEAR_MILLIS).toInt()
+
+    private const val YEAR_MILLIS = 365.25 * 24 * 60 * 60 * 1000
+    private const val MIN_MEMORY_AGE = 200L * 24 * 60 * 60 * 1000
 
     fun formatDate(millis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(millis))
 

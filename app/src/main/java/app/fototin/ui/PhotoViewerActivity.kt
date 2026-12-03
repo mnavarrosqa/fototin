@@ -98,7 +98,7 @@ class PhotoViewerActivity : ComponentActivity() {
                         model = photos[page].file,
                         contentDescription = "Foto del ${PhotoPool.formatDate(photos[page].takenAt)}",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+                        modifier = Modifier.fillMaxSize().safeDrawingPadding().pinchToZoom(photos[page].id),
                     )
                 }
                 Spacer(Modifier.height(hinge.second - hinge.first))
@@ -143,7 +143,7 @@ class PhotoViewerActivity : ComponentActivity() {
                     model = photo.file,
                     contentDescription = "Foto del ${PhotoPool.formatDate(photo.takenAt)}",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().pinchToZoom(photo.id),
                 )
                 Text(
                     PhotoPool.caption(photo, source, showText = true) ?: "",

@@ -43,6 +43,7 @@ class BackupManager(context: Context) {
         var index: String? = null
         var albumsJson: String? = null
         var wanted: Set<String> = emptySet()
+        var replaced: Map<String, String> = emptyMap()
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -50,7 +51,9 @@ class BackupManager(context: Context) {
                 when {
                     name == INDEX -> zip.readText().also {
                         index = it
-                        wanted = photos.restorableIds(it)
+                        val plan = photos.restorePlan(it)
+                        wanted = plan.first
+                        replaced = plan.second
                     }
                     name == ALBUMS -> albumsJson = zip.readText()
                     else -> {
@@ -68,7 +71,11 @@ class BackupManager(context: Context) {
         }
         val json = index ?: error("El archivo no es una copia de Fototin")
         val added = photos.addRestored(json, wanted)
-        albumsJson?.let { albums.mergeBackup(it) }
+        albumsJson?.let {
+            albums.mergeBackup(it)
+            // Las fotos que ya estaban con otro id entran a los álbumes de la copia con el id actual.
+            if (replaced.isNotEmpty()) albums.replacePhotos(replaced)
+        }
         added
     }
 

@@ -22,7 +22,10 @@ import app.fototin.update.Updater
 import app.fototin.widget.PlacedWidget
 import app.fototin.widget.RotationScheduler
 import app.fototin.widget.WidgetSupport
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -57,6 +60,7 @@ sealed interface UpdateState {
 private const val TAG = "Fototin"
 
 private const val UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+private const val AUTO_RESUME_INTERVAL_MS = 2 * 60 * 1000L
 
 /** Fotos recién traídas que se pueden guardar juntas como álbum. */
 class AlbumOffer(val message: String, val ids: List<String>)
@@ -110,7 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val found = PhotoSearch.filter(inView, query)
         if (byTaken) found.sortedByDescending { it.takenAt } else found.asReversed()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Foto abierta en la pantalla de detalle. */
     private val _openPhotoId = MutableStateFlow<String?>(null)
@@ -165,7 +169,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     /** Fotos de un día como hoy en otros años. */
-    val memoriesToday: StateFlow<List<Photo>> = _photos.map { PhotoPool.exactMemories(it) }
+    private val _today = MutableStateFlow(LocalDate.now().toEpochDay())
+    val memoriesToday: StateFlow<List<Photo>> = combine(_photos, _today) { photos, _ -> PhotoPool.exactMemories(photos) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _importing = MutableStateFlow<ImportProgress?>(null)
@@ -196,14 +201,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun import(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val albumId = _currentAlbumId.value
-        viewModelScope.launch {
+        importJob = viewModelScope.launch {
             _importing.value = ImportProgress(0, uris.size)
-            val result = repository.import(uris) { done, total -> _importing.value = ImportProgress(done, total) }
-            if (albumId != null) withContext(Dispatchers.IO) { albumRepository.add(albumId, result.ids) }
-            _importing.value = null
-            refresh()
-            announceImport(result, insideAlbum = albumId != null)
+            try {
+                val result = repository.import(uris) { done, total -> _importing.value = ImportProgress(done, total) }
+                if (albumId != null) withContext(Dispatchers.IO) { albumRepository.add(albumId, result.ids) }
+                _importing.value = null
+                refresh()
+                announceImport(result, insideAlbum = albumId != null)
+            } catch (e: CancellationException) {
+                // Lo que ya se había copiado queda en la colección.
+                refreshAfterCancel()
+                throw e
+            } finally {
+                _importing.value = null
+            }
         }
+    }
+
+    private var importJob: Job? = null
+
+    /** Corta la importación en curso (del teléfono o de Google Fotos); lo ya agregado se queda. */
+    fun cancelImport() {
+        importJob?.cancel()
+        if (googleJob?.isActive == true) cancelGooglePhotos()
+        _messages.tryEmit("Se canceló. Las fotos que ya se habían agregado quedan en Fototin.")
+    }
+
+    private fun refreshAfterCancel() {
+        viewModelScope.launch { refresh() }
     }
 
     private var googleJob: Job? = null
@@ -258,12 +284,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Al volver a la app: consultar ya mismo, o retomar una elección pendiente. */
     fun onAppResumed() {
+        _today.value = LocalDate.now().toEpochDay()
+        // Otra ventana de Fototin (por ejemplo, la de «Compartir») pudo haber sumado fotos.
+        viewModelScope.launch { reload() }
         if (googleJob?.isActive == true) {
             resumedPickerCheck = true
             pickerPokes.trySend(Unit)
         } else if (settings.pendingPicker() != null) {
-            _needsGoogleAuth.tryEmit(Unit)
+            // No en cada vuelta a la app: sin conexión sería un error tras otro.
+            val now = System.currentTimeMillis()
+            if (now - lastAutoResume > AUTO_RESUME_INTERVAL_MS) {
+                lastAutoResume = now
+                _needsGoogleAuth.tryEmit(Unit)
+            }
         }
+    }
+
+    private var lastAutoResume = 0L
+
+    /** El usuario no dio el permiso para retomar: no se insiste con la elección pendiente. */
+    fun googleAuthCancelled() {
+        if (googleJob?.isActive != true) settings.clearPendingPicker()
     }
 
     /** Botón "Ya elegí las fotos": consulta ahora y, si Google todavía no lo registró, lo explica. */
@@ -275,13 +316,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun runGooglePhotos(token: String, resume: Settings.PendingPicker?) {
         googleJob?.cancel()
         val albumId = resume?.albumId ?: _currentAlbumId.value
-        googleJob = viewModelScope.launch {
+        // Arranca recién después de guardarse en [googleJob], para poder reconocerse al terminar.
+        googleJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val me = coroutineContext[Job]
             // Un toque viejo no debe adelantar la primera consulta.
             pickerPokes.tryReceive()
             val picker = GooglePhotosPicker(token)
             var sessionId: String? = resume?.sessionId
             var finished = false
-            val cache = File(getApplication<Application>().cacheDir, "gphotos").apply { mkdirs() }
+            // Una carpeta por elección: si se empieza otra, la anterior no le borra las descargas.
+            val cache = File(getApplication<Application>().cacheDir, "gphotos/${System.nanoTime()}").apply { mkdirs() }
             try {
                 var session = if (resume == null) {
                     _googlePhotos.value = "Abriendo Google Fotos…"
@@ -345,7 +389,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _importing.value = ImportProgress(0, items.size * 2)
                 val downloaded = items.mapIndexedNotNull { i, item ->
                     runCatching { retryingNetwork { picker.download(item, cache) } }
-                        .onFailure { Log.w(TAG, "No se pudo descargar ${item.id}", it) }
+                        .onFailure {
+                            // Cancelar o quedarse sin permiso corta todo; otros errores saltean esa foto.
+                            if (it is CancellationException) throw it
+                            if (it is GooglePhotosPicker.PickerException && (it.code == 401 || it.code == 403)) throw it
+                            Log.w(TAG, "No se pudo descargar ${item.id}", it)
+                        }
                         .getOrNull()
                         ?.let { Uri.fromFile(it) to item.createdAt }
                         .also { _importing.value = ImportProgress(i + 1, items.size * 2) }
@@ -360,6 +409,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 finished = true
                 announceImport(result.copy(failed = result.failed + items.size - downloaded.size), insideAlbum = albumId != null)
             } catch (e: CancellationException) {
+                refreshAfterCancel()
                 throw e
             } catch (e: GooglePhotosPicker.PickerException) {
                 finished = true
@@ -380,19 +430,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Log.w(TAG, "No se pudieron traer las fotos", e)
                 _messages.tryEmit("No se pudieron traer las fotos: ${e.message ?: "sin conexión"}")
             } finally {
-                _googlePhotos.value = null
-                _importing.value = null
-                pickerUri = null
-                manualPickerCheck = false
-                resumedPickerCheck = false
+                // Si ya arrancó otra elección, su estado en pantalla no se toca.
+                if (googleJob === me) {
+                    _googlePhotos.value = null
+                    _importing.value = null
+                    pickerUri = null
+                    manualPickerCheck = false
+                    resumedPickerCheck = false
+                }
                 // Si la app se cerró a mitad de camino, la sesión queda guardada para retomarla.
                 if (finished) {
                     settings.clearPendingPicker()
                     sessionId?.let { id -> viewModelScope.launch { picker.deleteSession(id) } }
                 }
-                cache.listFiles()?.forEach { it.delete() }
+                cache.deleteRecursively()
             }
-        }
+        }.also { it.start() }
     }
 
     /** Reintenta [block] si falla la red (no si Google responde con un error), esperando cada vez más. */
@@ -419,7 +472,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Abre la elección en el navegador, donde se ve y se puede cambiar la cuenta de Google. */
     fun openGooglePhotosInBrowser() {
-        pickerUri?.let { _openInBrowser.tryEmit(it) }
+        // Con /autoclose la pestaña se cierra sola al tocar «Listo» y se vuelve a Fototin.
+        pickerUri?.let { _openInBrowser.tryEmit(it.trimEnd('/') + "/autoclose") }
     }
 
     private fun accountHint(): String =
@@ -554,11 +608,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _update.value = UpdateState.Downloading(release, 0f)
             runCatching {
-                val apk = updater.download(release) { progress -> _update.value = UpdateState.Downloading(release, progress) }
-                settings.saveReleaseNotes(release.versionCode, release.versionName, release.notes)
-                updater.install(apk)
+                updater.download(release) { progress -> _update.value = UpdateState.Downloading(release, progress) }
             }.onFailure {
                 _messages.tryEmit("No se pudo descargar la actualización. Probá de nuevo.")
+            }.onSuccess { apk ->
+                runCatching {
+                    settings.saveReleaseNotes(release.versionCode, release.versionName, release.notes)
+                    updater.install(apk)
+                }.onFailure { _messages.tryEmit("No se pudo abrir el instalador. Probá de nuevo.") }
             }
             // Si el usuario cancela la instalación, el aviso vuelve para intentarlo otra vez.
             _update.value = UpdateState.Available(release)

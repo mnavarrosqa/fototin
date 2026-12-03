@@ -11,7 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -115,17 +117,25 @@ class PhotoRepository(context: Context) {
      * Fotos de una copia de seguridad que conviene restaurar: las que no están ya (ni con el mismo
      * id ni con el mismo archivo original).
      */
-    fun restorableIds(json: String): Set<String> = synchronized(lock) {
+    /**
+     * Qué hacer con cada foto de una copia: las que hay que restaurar y, para las que ya están con
+     * otro id, a cuál de las actuales corresponden (así los álbumes de la copia las encuentran).
+     */
+    fun restorePlan(json: String): Pair<Set<String>, Map<String, String>> = synchronized(lock) {
         val current = readIndex()
         val ids = current.mapTo(HashSet()) { it.id }
-        val hashes = current.mapNotNullTo(HashSet()) { it.hash }
-        val images = current.mapNotNullTo(mutableListOf()) { it.fingerprint() }
-        parseEntries(json).filter { entry ->
+        val byHash = current.filter { it.hash != null }.associate { it.hash!! to it.id }
+        val images = current.mapNotNull { e -> e.fingerprint()?.let { e.id to it } }
+        val wanted = HashSet<String>()
+        val replaced = HashMap<String, String>()
+        parseEntries(json).forEach { entry ->
+            if (entry.id in ids) return@forEach
             val image = entry.fingerprint()
-            val sameImage = image != null && images.any { ImageHash.sameImage(it, image) }
-            if (!sameImage && image != null) images += image
-            entry.id !in ids && (entry.hash == null || entry.hash !in hashes) && !sameImage
-        }.mapTo(HashSet()) { it.id }
+            val existing = entry.hash?.let { byHash[it] }
+                ?: image?.let { fp -> images.firstOrNull { ImageHash.sameImage(it.second, fp) }?.first }
+            if (existing != null) replaced[entry.id] = existing else wanted += entry.id
+        }
+        wanted to replaced
     }
 
     /** Suma al índice las fotos restauradas, cuyos archivos ya se copiaron. Devuelve cuántas. */
@@ -150,7 +160,8 @@ class PhotoRepository(context: Context) {
         uris: List<Uri>,
         takenAtByUri: Map<Uri, Long> = emptyMap(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): ImportResult =
+    ): ImportResult = importMutex.withLock {
+        // De a una importación por vez: dos a la vez no se ven entre sí y duplicarían fotos.
         withContext(Dispatchers.IO) {
             val done = AtomicInteger()
             val duplicates = AtomicInteger()
@@ -179,8 +190,10 @@ class PhotoRepository(context: Context) {
                     }
                 }
             }
-            val results = coroutineScope {
-                uris.map { uri ->
+            val imported = ConcurrentHashMap<Int, Entry>()
+            val results = try {
+                coroutineScope {
+                uris.mapIndexed { index, uri ->
                     async {
                         permits.withPermit {
                             runCatching {
@@ -188,17 +201,22 @@ class PhotoRepository(context: Context) {
                                 val sameFile = hash?.let { knownFiles.putIfAbsent(it, NEW_IN_BATCH) }
                                 if (sameFile != null && sameFile != NEW_IN_BATCH) alreadyThere += sameFile
                                 val entry = if (sameFile != null) null else importOne(uri, hash, isNewImage, takenAtByUri[uri])
-                                if (entry == null) duplicates.incrementAndGet()
+                                if (entry == null) duplicates.incrementAndGet() else imported[index] = entry
                                 entry
                             }.also { onProgress(done.incrementAndGet(), uris.size) }
                         }
                     }
                 }.awaitAll()
+                }
+            } finally {
+                // También si se canceló a mitad de camino: lo que ya se copió queda en el índice.
+                val entries = imported.toSortedMap().values.toList()
+                if (entries.isNotEmpty()) synchronized(lock) { writeIndex(readIndex() + entries) }
             }
-            val imported = results.mapNotNull { it.getOrNull() }
-            synchronized(lock) { writeIndex(readIndex() + imported) }
-            ImportResult(imported.map { it.id }, duplicates.get(), results.count { it.isFailure }, alreadyThere.toList())
+            val added = results.mapNotNull { it.getOrNull() }
+            ImportResult(added.map { it.id }, duplicates.get(), results.count { it.isFailure }, alreadyThere.toList())
         }
+    }
 
     /**
      * Fotos repetidas que ya están en la colección: para cada una, el id de la que se queda (la
@@ -359,15 +377,22 @@ class PhotoRepository(context: Context) {
             return null
         }
         val id = "${System.currentTimeMillis()}_${UUID.randomUUID()}"
-        photoFile(id).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        saveThumb(bitmap, thumbFile(id))
-        val (fx, fy) = FocusFinder.find(bitmap)
-        val entry = Entry(
-            id, bitmap.width, bitmap.height, knownTakenAt ?: takenAt(uri) ?: System.currentTimeMillis(), fx, fy,
-            hash = hash, visualHash = visual,
-        )
-        bitmap.recycle()
-        return entry
+        try {
+            photoFile(id).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            saveThumb(bitmap, thumbFile(id))
+            val (fx, fy) = FocusFinder.find(bitmap)
+            return Entry(
+                id, bitmap.width, bitmap.height, knownTakenAt ?: takenAt(uri) ?: System.currentTimeMillis(), fx, fy,
+                hash = hash, visualHash = visual,
+            )
+        } catch (e: Throwable) {
+            // Sin archivos a medias: reaparecerían como fotos sueltas la próxima vez.
+            photoFile(id).delete()
+            thumbFile(id).delete()
+            throw e
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun takenAt(uri: Uri): Long? {
@@ -377,7 +402,10 @@ class PhotoRepository(context: Context) {
                 val exif = ExifInterface(stream)
                 val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                     ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
-                raw?.let { SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(it)?.time }
+                // Estricto: algunas cámaras escriben "0000:00:00 00:00:00" y no es una fecha.
+                raw?.let { text ->
+                    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).apply { isLenient = false }.parse(text)?.time
+                }?.takeIf { it > 0 }
             }
         }.getOrNull()
         if (fromExif != null) return fromExif
@@ -416,31 +444,33 @@ class PhotoRepository(context: Context) {
 
     private fun readIndex(): List<Entry> {
         cachedEntries?.let { return it }
-        if (!indexFile.exists()) return emptyList()
-        return parseEntries(runCatching { indexFile.readText() }.getOrDefault("[]")).also { cachedEntries = it }
+        val array = JsonStore.readArray(indexFile) ?: return emptyList()
+        return parseEntries(array).also { cachedEntries = it }
     }
 
-    private fun parseEntries(json: String): List<Entry> =
-        runCatching {
-            val array = JSONArray(json)
-            (0 until array.length()).map { i ->
+    private fun parseEntries(json: String): List<Entry> = parseEntries(runCatching { JSONArray(json) }.getOrNull())
+
+    /** Una entrada mal guardada no arrastra a las demás. */
+    private fun parseEntries(array: JSONArray?): List<Entry> {
+        array ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            runCatching {
                 val o = array.getJSONObject(i)
                 Entry(
-                    o.getString("id"), o.optInt("w"), o.optInt("h"), o.optLong("t"),
+                    o.getString("id"), o.optInt("w"), o.optInt("h"),
+                    o.optLong("t").takeIf { it > 0 } ?: System.currentTimeMillis(),
                     o.optDouble("fx", -1.0).toFloat(), o.optDouble("fy", -1.0).toFloat(),
                     note = o.optString("n"),
                     favorite = o.optBoolean("fav"),
                     hash = o.optString("hash").ifEmpty { null },
                     visualHash = if (o.has("ph")) o.optLong("ph") else null,
                 )
-            }
-        }.getOrDefault(emptyList())
+            }.getOrNull()
+        }
+    }
 
     private fun writeIndex(entries: List<Entry>) {
-        // Escribir y renombrar para no dejar un índice a medias si la app se cierra.
-        val tmp = File(indexFile.path + ".tmp")
-        tmp.writeText(toJson(entries))
-        tmp.renameTo(indexFile)
+        JsonStore.write(indexFile, toJson(entries))
         cachedEntries = entries
         cachedPhotos = null
     }
@@ -502,6 +532,7 @@ class PhotoRepository(context: Context) {
 
         /** Protege `photos.json` y su copia en memoria: los usan la app, los widgets y el worker. */
         private val lock = Any()
+        private val importMutex = Mutex()
         private var cachedEntries: List<Entry>? = null
         private var cachedPhotos: List<Photo>? = null
         private var reconciled = false
@@ -512,8 +543,9 @@ class PhotoRepository(context: Context) {
             BitmapFactory.decodeFile(file.path, bounds)
             val longest = max(bounds.outWidth, bounds.outHeight)
             if (longest <= 0) return null
+            val target = targetPx.coerceAtLeast(1)
             var sample = 1
-            while (longest / (sample * 2) >= targetPx) sample *= 2
+            while (sample < 64 && longest / (sample * 2) >= target) sample *= 2
             return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
         }
     }

@@ -59,8 +59,21 @@ class MainActivity : ComponentActivity() {
     private val googleAuth = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
+        if (result.resultCode != RESULT_OK) {
+            // Cerró la pantalla de permiso: no se le vuelve a pedir en cada vuelta a la app.
+            viewModel.googleAuthCancelled()
+            return@registerForActivityResult
+        }
         runCatching { Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(result.data) }
-            .onSuccess { auth -> auth.accessToken?.let { token -> onGoogleToken?.invoke(token, accountOf(auth)) } }
+            .onSuccess { auth ->
+                val token = auth.accessToken
+                val callback = onGoogleToken
+                if (token != null && callback != null) {
+                    callback(token, accountOf(auth))
+                } else {
+                    viewModel.showMessage("Google no dio el permiso. Probá de nuevo desde «Google Fotos».")
+                }
+            }
             .onFailure { viewModel.showMessage("No se pudo conectar con Google Fotos") }
     }
 
@@ -207,12 +220,18 @@ class MainActivity : ComponentActivity() {
 
     /** Fotos recibidas con "Compartir" desde Google Fotos u otra galería. */
     private fun handleShare(intent: Intent?) {
-        val uris: List<Uri> = when (intent?.action) {
+        // Reabierta desde Recientes llega el mismo pedido de antes: no se importa dos veces.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val fromExtras: List<Uri> = when (intent.action) {
             Intent.ACTION_SEND ->
                 listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE ->
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-            else -> emptyList()
+            else -> return
+        }
+        // Algunas apps mandan las fotos solo en el portapapeles del pedido.
+        val uris = fromExtras.ifEmpty {
+            intent.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }.orEmpty()
         }
         viewModel.import(uris)
     }
