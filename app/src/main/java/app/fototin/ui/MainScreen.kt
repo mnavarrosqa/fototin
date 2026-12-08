@@ -1576,7 +1576,7 @@ private fun ImportingRow(progress: ImportProgress, onCancel: () -> Unit, modifie
     }
 }
 
-/** Aviso de versión nueva, con sus novedades y el avance de la descarga. */
+/** Aviso de versión nueva, con sus novedades. */
 @Composable
 private fun UpdateBanner(state: UpdateState, onUpdate: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     Card(
@@ -1599,16 +1599,9 @@ private fun UpdateBanner(state: UpdateState, onUpdate: () -> Unit, onDismiss: ()
                 )
             }
             Spacer(Modifier.height(12.dp))
-            when (state) {
-                is UpdateState.Downloading -> {
-                    Text("Descargando… ${(state.progress * 100).toInt()} %", style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth().clip(CircleShape))
-                }
-                is UpdateState.Available -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onUpdate) { Text("Actualizar") }
-                    TextButton(onClick = onDismiss) { Text("Ahora no") }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onUpdate) { Text("Actualizar") }
+                TextButton(onClick = onDismiss) { Text("Ahora no") }
             }
         }
     }

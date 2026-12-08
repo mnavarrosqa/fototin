@@ -270,6 +270,8 @@ private fun FocusPicker(photo: Photo, focus: Pair<Float, Float>, onFocus: (Float
     val seenY = (photo.aspectRatio / boxAspect).coerceAtMost(1f)
     BoxWithConstraints(
         Modifier
+            // Con dos dedos se acerca para elegir el punto con más precisión.
+            .pinchToZoom(photo.id)
             .aspectRatio(boxAspect)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)

@@ -1,11 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- configChanges: al plegar o desplegar, Compose se reacomoda sin recrear la pantalla. -->
+<!-- configChanges: al plegar, desplegar o cambiar a modo oscuro, Compose se reacomoda sin recrear la pantalla. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Solo para traer las fotos que el usuario elige en Google Fotos. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Para instalar las actualizaciones de Fototin desde la propia app. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Aviso opcional de recuerdos de un día como hoy (Android 13+ lo pide al activarlo). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -20,7 +18,7 @@
 
         <activity
             android:name=".ui.MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
@@ -42,7 +40,7 @@
 
         <activity
             android:name=".config.WidgetConfigActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
             android:excludeFromRecents="true">
             <intent-filter>
@@ -89,10 +87,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
-
-        <receiver
-            android:name=".update.InstallResultReceiver"
-            android:exported="false" />
 
         <receiver
             android:name=".widget.CollageWidgetReceiver"

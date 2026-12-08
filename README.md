@@ -6,7 +6,7 @@ App de Android para tener widgets lindos con tus fotos en la pantalla de inicio.
 Abrilo desde el teléfono para instalar. Requiere Android 9 o superior.
 
 **Actualizar:** la app busca versiones nuevas al abrirse (como mucho cada 6 horas) y muestra un
-aviso con las novedades y el botón **Actualizar**: descarga el APK y abre el instalador de Android.
+aviso con las novedades y el botón **Actualizar**: la descarga se abre en el navegador y Android ofrece instalarla.
 También se puede buscar a mano en Ajustes → Actualizaciones.
 
 ## Qué hace

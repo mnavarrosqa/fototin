@@ -221,20 +221,20 @@ fun SettingsTab(
                 SettingRow(
                     icon = painterResource(R.drawable.ic_set_update),
                     title = if (update != null) "Versión ${update.release.versionName} disponible" else "Buscar actualizaciones",
-                    summary = when (update) {
-                        null -> "Tenés la última que se encontró ($installedVersion)"
-                        is UpdateState.Downloading -> "Descargando… ${(update.progress * 100).toInt()} %"
-                        is UpdateState.Available -> "Tocá Actualizar para instalarla encima, sin perder nada"
+                    summary = if (update == null) {
+                        "Tenés la última que se encontró ($installedVersion)"
+                    } else {
+                        "Tocá Actualizar: se descarga en el navegador y se instala encima, sin perder nada"
                     },
-                    enabled = !checkingUpdates && update !is UpdateState.Downloading,
+                    enabled = !checkingUpdates,
                     trailing = {
                         when {
-                            checkingUpdates || update is UpdateState.Downloading -> Progress()
-                            update is UpdateState.Available -> FilledTonalButton(onClick = onUpdate) { Text("Actualizar") }
+                            checkingUpdates -> Progress()
+                            update != null -> FilledTonalButton(onClick = onUpdate) { Text("Actualizar") }
                             else -> Unit
                         }
                     },
-                    onClick = { if (update is UpdateState.Available) onUpdate() else onCheckUpdates() },
+                    onClick = { if (update != null) onUpdate() else onCheckUpdates() },
                 )
                 SwitchRow(
                     icon = rememberVectorPainter(Icons.Filled.Refresh),

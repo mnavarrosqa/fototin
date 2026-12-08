@@ -49,12 +49,11 @@ import android.util.Log
 import java.io.File
 import java.io.IOException
 
-/** Una versión nueva: disponible para instalar o descargándose. */
+/** Una versión nueva lista para bajar. */
 sealed interface UpdateState {
     val release: Release
 
     data class Available(override val release: Release) : UpdateState
-    data class Downloading(override val release: Release, val progress: Float) : UpdateState
 }
 
 private const val TAG = "Fototin"
@@ -602,29 +601,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Descarga la versión nueva y abre el instalador de Android. */
-    fun downloadAndInstall() {
-        val release = (_update.value as? UpdateState.Available)?.release ?: return
-        viewModelScope.launch {
-            _update.value = UpdateState.Downloading(release, 0f)
-            runCatching {
-                updater.download(release) { progress -> _update.value = UpdateState.Downloading(release, progress) }
-            }.onFailure {
-                _messages.tryEmit("No se pudo descargar la actualización. Probá de nuevo.")
-            }.onSuccess { apk ->
-                runCatching {
-                    settings.saveReleaseNotes(release.versionCode, release.versionName, release.notes)
-                    updater.install(apk)
-                }.onFailure { _messages.tryEmit("No se pudo abrir el instalador. Probá de nuevo.") }
-            }
-            // Si el usuario cancela la instalación, el aviso vuelve para intentarlo otra vez.
-            _update.value = UpdateState.Available(release)
-        }
+    /**
+     * Abre la descarga de la versión nueva en el navegador; al terminar, Android ofrece instalarla.
+     * Fototin no instala por su cuenta: ese permiso hacía que Play Protect la marcara como dañina.
+     */
+    fun startUpdate() {
+        val release = _update.value?.release ?: return
+        settings.saveReleaseNotes(release.versionCode, release.versionName, release.notes)
+        _openInBrowser.tryEmit(release.apkUrl)
+        _messages.tryEmit("Se descarga en el navegador. Al terminar, abrí el archivo para instalar la versión nueva.")
     }
-
-    fun canInstallUpdates(): Boolean = updater.canInstall()
-
-    fun installPermissionIntent() = updater.installPermissionIntent()
 
     fun dismissUpdate() {
         _update.value = null
