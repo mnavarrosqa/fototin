@@ -105,6 +105,12 @@ class WidgetConfigActivity : ComponentActivity() {
             CollageWidgetReceiver::class.java.name
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Al pasar a modo oscuro (o claro) no se pierde lo elegido: solo se ajustan las barras.
+        enableEdgeToEdge()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setResult(RESULT_CANCELED, resultIntent())

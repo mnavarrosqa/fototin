@@ -1,16 +1,9 @@
 package app.fototin.update
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -25,8 +18,9 @@ data class Release(
 )
 
 /**
- * Busca versiones nuevas en las releases de GitHub, las descarga y se las pasa al instalador de
- * Android. Como todas las versiones se firman con la misma clave, se instalan encima sin perder nada.
+ * Busca versiones nuevas en las releases de GitHub. La descarga y la instalación las hace el
+ * navegador: Fototin no instala nada por su cuenta (eso hacía que Play Protect desconfiara de la app).
+ * Como todas las versiones se firman con la misma clave, se instalan encima sin perder nada.
  */
 class Updater(context: Context) {
 
@@ -68,72 +62,6 @@ class Updater(context: Context) {
             apkUrl = apk.getString("browser_download_url"),
             sizeBytes = apk.optLong("size"),
         )
-    }
-
-    /** Descarga el APK de [release] informando el avance de 0 a 1. */
-    suspend fun download(release: Release, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
-        val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        val target = File(dir, "fototin-${release.versionCode}.apk")
-        val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-        }
-        try {
-            if (connection.responseCode !in 200..299) error("No se pudo descargar (${connection.responseCode})")
-            val total = connection.contentLengthLong.takeIf { it > 0 } ?: release.sizeBytes
-            connection.inputStream.use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        copied += read
-                        if (total > 0) onProgress((copied.toFloat() / total).coerceIn(0f, 1f))
-                    }
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-        target
-    }
-
-    /** Si Android todavía no dejó que Fototin instale apps, hay que pedírselo al usuario. */
-    fun canInstall(): Boolean = appContext.packageManager.canRequestPackageInstalls()
-
-    fun installPermissionIntent(): Intent =
-        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${appContext.packageName}"))
-
-    /**
-     * Le pasa el APK al instalador de Android. Android muestra su confirmación y, al terminar,
-     * cierra Fototin y la abre actualizada.
-     */
-    suspend fun install(apk: File) = withContext(Dispatchers.IO) {
-        val installer = appContext.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(appContext.packageName)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-            }
-        }
-        val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            session.openWrite("fototin.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                session.fsync(out)
-            }
-            val callback = PendingIntent.getBroadcast(
-                appContext,
-                sessionId,
-                Intent(appContext, InstallResultReceiver::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
-            session.commit(callback.intentSender)
-        }
     }
 
     companion object {
